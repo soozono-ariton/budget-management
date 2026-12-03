@@ -171,19 +171,24 @@
 
   <div id="roomGate" style="display:none">
     <div class="card" style="margin-top:20px">
-      <h2>🔑 部屋に入る</h2>
-      <p style="font-size:13px; color:var(--muted); margin-bottom:14px">グループごとに「部屋」を分けて管理します。部屋名と合言葉を入力してください。合言葉が合わないと部屋の中身は見られません。</p>
+      <h2>🔑 管理者として部屋に入る</h2>
+      <p style="font-size:13px; color:var(--muted); margin-bottom:14px">部屋名・合言葉に加えて、管理者パスワードが必要です。管理者パスワードは受付を手伝う人には教えないでください。</p>
       <div class="row"><label>部屋名</label><input id="rName" placeholder="例：〇〇ちゃん応援団"></div>
       <div class="row"><label>合言葉</label><input id="rPass" type="password" placeholder="合言葉"></div>
+      <div class="row"><label>管理者パスワード</label><input id="rAdmin" type="password" placeholder="4文字以上"></div>
       <button class="btn" style="width:100%; margin-bottom:8px" onclick="openRoom(false)">入室する</button>
       <button class="btn secondary" style="width:100%" onclick="openRoom(true)">新しい部屋を作る</button>
+      <p style="font-size:12px; color:var(--muted); margin-top:14px; text-align:center">カンパの登録だけする方は <a href="kanpa-register.html" style="color:var(--primary); font-weight:700">受付画面</a> へ</p>
     </div>
   </div>
 
   <div id="app" style="display:none">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
       <span id="roomName" style="font-size:13px; color:var(--muted)"></span>
-      <button class="btn secondary" style="padding:6px 10px; font-size:12px" onclick="leaveRoom()">部屋を出る</button>
+      <span style="display:flex; gap:6px">
+        <button class="btn secondary" style="padding:6px 10px; font-size:12px" onclick="copyRegisterUrl()">🧾 受付画面のURL</button>
+        <button class="btn secondary" style="padding:6px 10px; font-size:12px" onclick="leaveRoom()">部屋を出る</button>
+      </span>
     </div>
     <div class="project-bar" id="projectBar">
       <select id="projectSelect"></select>
@@ -409,14 +414,42 @@ const ROOM_KEY = 'kanpa_room';
 async function openRoom(create) {
   const name = document.getElementById('rName').value.trim();
   const pass = document.getElementById('rPass').value;
-  if (!name || !pass) return alert('部屋名と合言葉を入力してください');
+  const admin = document.getElementById('rAdmin').value;
+  if (!name || !pass || !admin) return alert('部屋名・合言葉・管理者パスワードを入力してください');
+  if (admin.length < 4) return alert('管理者パスワードは4文字以上にしてください');
+  if (admin === pass) return alert('管理者パスワードは合言葉と別のものにしてください');
   const fn = create ? 'create_room' : 'open_room';
-  const { data, error } = await db.rpc(fn, { p_name: name, p_pass: pass });
+  const { data: rid, error } = await db.rpc(fn, { p_name: name, p_pass: pass });
   if (error) return alert('エラー: ' + error.message);
-  if (!data) return alert(create ? 'その部屋名はすでに使われています' : '部屋名か合言葉が違います');
-  state.room = { id: data, pass, name };
+  if (!rid) return alert(create ? 'その部屋名はすでに使われています' : '部屋名か合言葉が違います');
+  const setAdmin = async () => {
+    const { error: e } = await db.rpc('room_set_admin', { rid, p_pass: pass, p_new: admin });
+    if (e) { alert('管理者パスワードを設定できませんでした: ' + e.message); return false; }
+    return true;
+  };
+  if (create) {
+    if (!(await setAdmin())) return;
+  } else {
+    const { data: hasAdmin } = await db.rpc('room_admin_status', { rid, p_pass: pass });
+    if (hasAdmin === false) {
+      if (!confirm('この部屋にはまだ管理者パスワードが設定されていません。\n入力したパスワードを管理者パスワードとして設定しますか？')) return;
+      if (!(await setAdmin())) return;
+    } else {
+      const { data: ok } = await db.rpc('room_admin_check', { rid, p_admin: admin });
+      if (!ok) return alert('管理者パスワードが違います');
+    }
+  }
+  // 管理系の処理はすべて管理者パスワードで認証する
+  state.room = { id: rid, pass: admin, name, admin: true };
   localStorage.setItem(ROOM_KEY, JSON.stringify(state.room));
   showApp();
+}
+
+function copyRegisterUrl() {
+  const url = new URL('kanpa-register.html', location.href).href;
+  navigator.clipboard.writeText(url).then(
+    () => alert('受付画面のURLをコピーしました。\n受付の人には、このURLと部屋名・合言葉を伝えてください（管理者パスワードは教えないでください）。'),
+    () => prompt('受付画面のURL', url));
 }
 
 function leaveRoom() {
@@ -436,7 +469,7 @@ function showApp() {
 async function loadAll() {
   const { data, error } = await db.rpc('room_data', { rid: state.room.id, p_pass: state.room.pass });
   if (error) return alert('データの読み込みに失敗しました: ' + error.message);
-  if (!data) { alert('部屋名か合言葉が違います'); return leaveRoom(); }
+  if (!data) { alert('管理者パスワードが違うか、変更されました。もう一度入ってください。'); return leaveRoom(); }
   state.projects = data.projects;
   state.donations = data.donations;
   state.expenses = data.expenses;
@@ -1416,8 +1449,9 @@ if (!configured) {
   const entryParam = new URLSearchParams(location.search).get('entry');
   if (entryParam) { showEntry(entryParam); } else {
   const savedRoom = localStorage.getItem(ROOM_KEY);
-  if (savedRoom) {
-    state.room = JSON.parse(savedRoom);
+  const saved = savedRoom ? JSON.parse(savedRoom) : null;
+  if (saved && saved.admin) {
+    state.room = saved;
     showApp();
   } else {
     document.getElementById('roomGate').style.display = '';
