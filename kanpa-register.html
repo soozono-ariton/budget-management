@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>カンパ受付</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#e05297">
+<meta name="apple-mobile-web-app-title" content="カンパ受付">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root {
+    --primary: #e05297;
+    --primary-light: #fce7f1;
+    --green: #16a34a;
+    --red: #dc2626;
+    --bg: #f7f7fa;
+    --card: #ffffff;
+    --text: #1f2330;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
+    background: var(--bg); color: var(--text); min-height: 100vh;
+  }
+  header {
+    background: linear-gradient(135deg, #e05297, #9b5de5);
+    color: #fff; padding: 16px 20px;
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  }
+  header h1 { font-size: 18px; font-weight: 700; }
+  header p { font-size: 12px; opacity: .85; margin-top: 2px; }
+  header button {
+    background: rgba(255,255,255,.18); color: #fff; border: 1px solid rgba(255,255,255,.5);
+    border-radius: 10px; padding: 6px 10px; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  .container { max-width: 560px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border-radius: 14px; padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 16px; margin-bottom: 12px; }
+  .row { margin-bottom: 12px; }
+  label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+  input, select {
+    width: 100%; padding: 12px; border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 10px; font-size: 16px; font-family: inherit;
+  }
+  input:focus, select:focus { outline: 2px solid var(--primary-light); border-color: var(--primary); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .btn {
+    width: 100%; padding: 14px; border: none; border-radius: 12px; font-size: 16px;
+    font-weight: 700; cursor: pointer; background: var(--primary); color: #fff;
+  }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
+  .chip {
+    padding: 12px 4px; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card); color: var(--text); font-variant-numeric: tabular-nums;
+  }
+  .chip.on { border: 2px solid var(--primary); background: var(--primary); color: #fff; }
+  .note { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50;
+    background: var(--green); color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 700;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); display: none; max-width: calc(100% - 32px); text-align: center;
+  }
+  .item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+  .item:last-child { border-bottom: none; }
+  .item .name { font-weight: 600; font-size: 14px; }
+  .item .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .item .amount { font-weight: 700; color: var(--green); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .empty { font-size: 13px; color: var(--muted); text-align: center; padding: 8px 0; }
+  @media (max-width: 420px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🧾 カンパ受付</h1>
+    <p id="headSub">カンパの登録専用画面です</p>
+  </div>
+  <button id="leaveBtn" style="display:none" onclick="leaveRoom()">部屋を出る</button>
+</header>
+
+<div class="container">
+  <!-- 入室 -->
+  <div id="gate" class="card" style="display:none">
+    <h2>🔑 部屋に入る</h2>
+    <p class="note" style="margin-bottom:14px">委員から聞いた部屋名と合言葉を入力してください。この画面ではカンパの登録だけができます。</p>
+    <div class="row"><label>部屋名</label><input id="rName" placeholder="例：〇〇ちゃん応援団"></div>
+    <div class="row"><label>合言葉</label><input id="rPass" type="password" placeholder="合言葉"></div>
+    <button class="btn" onclick="openRoom()">入室する</button>
+  </div>
+
+  <!-- 登録 -->
+  <div id="app" style="display:none">
+    <div class="card">
+      <div class="row" id="projectRow" style="display:none"><label>企画</label><select id="projectSelect"></select></div>
+      <form onsubmit="return addDonation(event)">
+        <div class="grid2">
+          <div class="row"><label>ニックネーム（必須）</label><input id="dName" maxlength="50" placeholder="例：みかん"></div>
+          <div class="row"><label>ユーザー名（@ID）</label><input id="dUsername" maxlength="50" placeholder="例：@mikan_123" autocapitalize="off" autocorrect="off"></div>
+        </div>
+        <div class="row">
+          <label>金額（必須）</label>
+          <div class="chips" id="chips"></div>
+          <input id="dAmount" type="number" inputmode="numeric" min="1" placeholder="金額を入力" style="display:none">
+        </div>
+        <div class="grid2">
+          <div class="row"><label>受取方法</label>
+            <select id="dMethod"><option value="現金">現金</option><option value="PayPay">PayPay</option><option value="オンライン">オンライン</option></select>
+          </div>
+          <div class="row"><label>受取者（あなたの名前）</label><input id="dRecipient" maxlength="50" placeholder="例：主催たろう"></div>
+        </div>
+        <div class="row"><label>メモ</label><input id="dMemo" maxlength="200" placeholder="任意"></div>
+        <button id="submitBtn" class="btn">登録する</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom:4px">この端末で登録した分</h2>
+      <p class="note" style="margin-bottom:8px">間違えたときは、管理者（生誕委員）に修正・削除を頼んでください。</p>
+      <div id="myList"></div>
+    </div>
+  </div>
+
+  <p id="loading" class="note" style="text-align:center; display:none">読み込み中…</p>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const SUPABASE_URL = 'https://nnfhdlsqrihazwvoqkoz.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_DqqFbNN1o_rHv79Kzq83dw_9WqDEOMR';
+const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+const ROOM_KEY = 'kanpa_register_room';
+const RECIPIENT_KEY = 'kanpa_register_recipient';
+const MINE_KEY = 'kanpa_register_mine';
+const PRESETS = [1000, 3000, 5000, 10000, 20000];
+let room = null, projects = [], amount = null;
+
+const $ = id => document.getElementById(id);
+const yen = n => '¥' + Number(n).toLocaleString('ja-JP');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.style.display = 'none', 2500);
+}
+
+// ===== 入室 =====
+async function openRoom() {
+  const name = $('rName').value.trim(), pass = $('rPass').value;
+  if (!name || !pass) return alert('部屋名と合言葉を入力してください');
+  const { data, error } = await db.rpc('open_room', { p_name: name, p_pass: pass });
+  if (error) return alert('エラー: ' + error.message);
+  if (!data) return alert('部屋名か合言葉が違います');
+  room = { id: data, pass, name };
+  save(ROOM_KEY, room);
+  showApp();
+}
+function leaveRoom() {
+  try { localStorage.removeItem(ROOM_KEY); } catch (e) {}
+  location.reload();
+}
+
+async function showApp() {
+  $('gate').style.display = 'none';
+  $('loading').style.display = '';
+  const { data, error } = await db.rpc('room_projects', { rid: room.id, p_pass: room.pass });
+  $('loading').style.display = 'none';
+  if (error) return alert('読み込みに失敗しました: ' + error.message);
+  if (!data) { alert('合言葉が変更されたようです。もう一度入室してください。'); return leaveRoom(); }
+  projects = data;
+  if (projects.length === 0) { alert('この部屋にはまだ企画がありません。管理者に企画を作ってもらってください。'); return; }
+  $('headSub').textContent = '部屋: ' + room.name;
+  $('leaveBtn').style.display = '';
+  const sel = $('projectSelect');
+  sel.innerHTML = projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const last = load('kanpa_register_project', null);
+  if (projects.some(p => p.id === last)) sel.value = last;
+  sel.onchange = () => { save('kanpa_register_project', sel.value); renderMine(); };
+  $('projectRow').style.display = projects.length > 1 ? '' : 'none';
+  $('dRecipient').value = load(RECIPIENT_KEY, '');
+  $('app').style.display = '';
+  renderChips(); renderMine();
+}
+
+// ===== 金額ボタン =====
+function renderChips() {
+  $('chips').innerHTML = PRESETS.map(v => `<button type="button" class="chip${amount === v ? ' on' : ''}" onclick="pick(${v})">${v.toLocaleString('ja-JP')}円</button>`).join('')
+    + `<button type="button" class="chip${amount === 'other' ? ' on' : ''}" onclick="pick('other')">その他</button>`;
+}
+function pick(v) {
+  amount = v;
+  const inp = $('dAmount');
+  if (v === 'other') { inp.style.display = ''; inp.value = ''; inp.focus(); }
+  else { inp.style.display = 'none'; inp.value = v || ''; }
+  renderChips();
+}
+
+// ===== 登録 =====
+async function addDonation(ev) {
+  ev.preventDefault();
+  const name = $('dName').value.trim();
+  const amt = parseInt($('dAmount').value, 10);
+  if (!name) { alert('ニックネームを入力してください'); return false; }
+  if (!(amt > 0)) { alert('金額を選んでください'); return false; }
+  let user = $('dUsername').value.trim();
+  if (user && !user.startsWith('@')) user = '@' + user;
+  const recipient = $('dRecipient').value.trim();
+  save(RECIPIENT_KEY, recipient);
+  const pid = $('projectSelect').value;
+  const btn = $('submitBtn'); btn.disabled = true; btn.textContent = '登録中…';
+  const { error } = await db.rpc('room_add_donation', {
+    rid: room.id, p_pass: room.pass, pid,
+    pname: name, pusername: user, pamount: amt,
+    pmethod: $('dMethod').value, precipient: recipient, pmemo: $('dMemo').value.trim(), pdate: null,
+  });
+  btn.disabled = false; btn.textContent = '登録する';
+  if (error) { alert('登録に失敗しました: ' + error.message); return false; }
+  const mine = load(MINE_KEY, []);
+  mine.unshift({ pid, name, user, amount: amt, method: $('dMethod').value, at: new Date().toISOString() });
+  save(MINE_KEY, mine.slice(0, 100));
+  toast(`${name}さん ${yen(amt)} を登録しました`);
+  $('dName').value = ''; $('dUsername').value = ''; $('dMemo').value = '';
+  pick(null); $('dName').focus();
+  renderMine();
+  return false;
+}
+
+function renderMine() {
+  const pid = $('projectSelect').value;
+  const mine = load(MINE_KEY, []).filter(m => m.pid === pid).slice(0, 20);
+  $('myList').innerHTML = mine.length === 0 ? '<div class="empty">まだ登録していません</div>' : mine.map(m => {
+    const t = new Date(m.at);
+    const hm = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    return `<div class="item"><div><div class="name">${esc(m.name)}</div><div class="meta">${hm}${m.user ? ' ・ ' + esc(m.user) : ''} ・ ${esc(m.method)}</div></div><div class="amount">${yen(m.amount)}</div></div>`;
+  }).join('');
+}
+
+// ===== 起動 =====
+room = load(ROOM_KEY, null);
+if (room && room.id) showApp(); else $('gate').style.display = '';
+</script>
+</body>
+</html>
