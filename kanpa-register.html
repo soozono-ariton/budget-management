@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#e05297">
 <meta name="apple-mobile-web-app-title" content="カンパ受付">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
   :root {
     --primary: #e05297;
@@ -71,6 +72,17 @@
   .item .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .item .amount { font-weight: 700; color: var(--green); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .empty { font-size: 13px; color: var(--muted); text-align: center; padding: 8px 0; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #eceef3; padding: 4px; border-radius: 12px; margin-bottom: 14px; }
+  .modes button { padding: 10px; border: none; border-radius: 9px; background: transparent; font-size: 14px; font-weight: 700; color: var(--muted); cursor: pointer; }
+  .modes button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .badge { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 10px; background: var(--primary); color: #fff; font-size: 12px; margin-left: 4px; }
+  .sbtn { padding: 7px 10px; border-radius: 8px; font-size: 13px; cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--muted); }
+  .sbtn.main { border: none; background: var(--primary); color: #fff; font-weight: 700; }
+  .qrbox { text-align: center; }
+  .qrbox #qr { display: inline-block; padding: 12px; background: #fff; border-radius: 12px; border: 1px solid var(--border); }
+  .editbox { padding: 10px; margin: 6px 0; border: 2px solid var(--primary); border-radius: 10px; }
+  .editbox input, .editbox select { padding: 8px; font-size: 15px; }
+  .editbox label { margin-top: 6px; }
   @media (max-width: 420px) { .grid2 { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -95,8 +107,34 @@
 
   <!-- 登録 -->
   <div id="app" style="display:none">
+    <div class="row" id="projectRow" style="display:none"><label>企画</label><select id="projectSelect"></select></div>
+    <div class="modes">
+      <button type="button" id="modeBtnInput" onclick="setMode('input')">✍️ 手入力</button>
+      <button type="button" id="modeBtnQr" onclick="setMode('qr')">📱 QR受付<span id="pendingBadge"></span></button>
+    </div>
+
+    <div id="modeQr" style="display:none">
+      <div class="card qrbox">
+        <div id="qrOff">
+          <p style="font-size:14px; font-weight:700; margin-bottom:6px">QR受付はまだ始まっていません</p>
+          <p class="note">管理者が管理者画面の「📱 QR受付」から受付を開始すると、ここにQRコードが出ます。</p>
+        </div>
+        <div id="qrOn" style="display:none">
+          <div id="qr"></div>
+          <p style="font-size:14px; font-weight:700; margin:10px 0 2px">カンパしてくれた人に読み込んでもらってください</p>
+          <p class="note">スマホのカメラでQRを読むと、本人が名前や金額を入力できます</p>
+        </div>
+      </div>
+      <div class="card">
+        <h2 style="margin-bottom:4px">受付待ち <span id="pendingCount"></span></h2>
+        <p class="note" style="margin-bottom:10px">QRから届いた内容です。お金を受け取って内容を確認したら「承認」を押してください。</p>
+        <div class="row"><label>受取者（あなたの名前・承認時に記録）</label><input id="qRecipient" maxlength="50" placeholder="例：主催たろう" oninput="syncRecipient(this.value)"></div>
+        <div id="pendingList"></div>
+      </div>
+    </div>
+
+    <div id="modeInput">
     <div class="card">
-      <div class="row" id="projectRow" style="display:none"><label>企画</label><select id="projectSelect"></select></div>
       <form onsubmit="return addDonation(event)">
         <div class="grid2">
           <div class="row"><label>ニックネーム（必須）</label><input id="dName" maxlength="50" placeholder="例：みかん"></div>
@@ -111,7 +149,7 @@
           <div class="row"><label>受取方法</label>
             <select id="dMethod"><option value="現金">現金</option><option value="PayPay">PayPay</option><option value="オンライン">オンライン</option></select>
           </div>
-          <div class="row"><label>受取者（あなたの名前）</label><input id="dRecipient" maxlength="50" placeholder="例：主催たろう"></div>
+          <div class="row"><label>受取者（あなたの名前）</label><input id="dRecipient" maxlength="50" placeholder="例：主催たろう" oninput="syncRecipient(this.value)"></div>
         </div>
         <div class="row"><label>メモ</label><input id="dMemo" maxlength="200" placeholder="任意"></div>
         <button id="submitBtn" class="btn">登録する</button>
@@ -119,9 +157,10 @@
     </div>
 
     <div class="card">
-      <h2 style="margin-bottom:4px">この端末で登録した分</h2>
+      <h2 style="margin-bottom:4px">この端末で登録・承認した分</h2>
       <p class="note" style="margin-bottom:8px">間違えたときは、管理者（生誕委員）に修正・削除を頼んでください。</p>
       <div id="myList"></div>
+    </div>
     </div>
   </div>
 
@@ -185,9 +224,125 @@ async function showApp() {
   if (projects.some(p => p.id === last)) sel.value = last;
   sel.onchange = () => { save('kanpa_register_project', sel.value); renderMine(); };
   $('projectRow').style.display = projects.length > 1 ? '' : 'none';
-  $('dRecipient').value = load(RECIPIENT_KEY, '');
+  $('dRecipient').value = $('qRecipient').value = load(RECIPIENT_KEY, '');
   $('app').style.display = '';
+  sel.addEventListener('change', () => { lastToken = null; renderQr(); renderPending(); });
   renderChips(); renderMine();
+  setMode(load(MODE_KEY, 'input'));
+  await loadPending();
+  setInterval(refreshQrSide, 15000);
+}
+
+// ===== 手入力 / QR受付の切り替え =====
+const MODE_KEY = 'kanpa_register_mode';
+let mode = 'input', pending = [], editing = null, lastToken = null;
+function setMode(m) {
+  mode = m === 'qr' ? 'qr' : 'input';
+  save(MODE_KEY, mode);
+  $('modeInput').style.display = mode === 'input' ? '' : 'none';
+  $('modeQr').style.display = mode === 'qr' ? '' : 'none';
+  $('modeBtnInput').classList.toggle('on', mode === 'input');
+  $('modeBtnQr').classList.toggle('on', mode === 'qr');
+  if (mode === 'qr') renderQr();
+}
+function syncRecipient(v) {
+  save(RECIPIENT_KEY, v.trim());
+  if ($('dRecipient').value !== v) $('dRecipient').value = v;
+  if ($('qRecipient').value !== v) $('qRecipient').value = v;
+}
+const curProject = () => projects.find(p => p.id === $('projectSelect').value);
+
+// ===== QRコード =====
+function renderQr() {
+  const p = curProject();
+  const tok = p && p.intake_token;
+  $('qrOff').style.display = tok ? 'none' : '';
+  $('qrOn').style.display = tok ? '' : 'none';
+  if (!tok || tok === lastToken) return;
+  lastToken = tok;
+  const url = new URL('kanpa-app.html?entry=' + tok, location.href).href;
+  $('qr').innerHTML = '';
+  if (window.QRCode) new QRCode($('qr'), { text: url, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+  else $('qr').textContent = 'QRコードを表示できませんでした';
+}
+
+// ===== 受付待ち =====
+async function loadPending() {
+  const { data, error } = await db.rpc('room_intake_list', { rid: room.id, p_pass: room.pass });
+  pending = error || !data ? [] : data;
+  renderPending();
+}
+async function refreshQrSide() {
+  if (document.hidden) return;
+  const { data } = await db.rpc('room_projects', { rid: room.id, p_pass: room.pass });
+  if (data) { projects = data; renderQr(); }
+  if (!editing) await loadPending();
+}
+function renderPending() {
+  const pid = $('projectSelect').value;
+  const items = pending.filter(e => e.project_id === pid);
+  $('pendingBadge').innerHTML = items.length ? `<span class="badge">${items.length}</span>` : '';
+  $('pendingCount').textContent = items.length ? `（${items.length}件）` : '';
+  if (items.length === 0) { $('pendingList').innerHTML = '<div class="empty">受付待ちはありません</div>'; return; }
+  $('pendingList').innerHTML = items.map(e => e.id === editing ? `
+    <div class="editbox">
+      <div class="grid2">
+        <div><label>ニックネーム</label><input id="eName" value="${esc(e.name)}" maxlength="50"></div>
+        <div><label>ユーザー名</label><input id="eUser" value="${esc(e.username || '')}" maxlength="50"></div>
+        <div><label>金額（円）</label><input id="eAmount" type="number" min="1" inputmode="numeric" value="${e.amount}"></div>
+        <div><label>支払方法</label><select id="eMethod">${['現金', 'PayPay', 'オンライン'].map(m => `<option ${m === e.method ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+      </div>
+      <label>メモ</label><input id="eMemo" value="${esc(e.memo || '')}" maxlength="200">
+      <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:10px">
+        <button type="button" class="sbtn" onclick="editPending(null)">キャンセル</button>
+        <button type="button" class="sbtn main" onclick="savePending('${e.id}')">保存して承認</button>
+      </div>
+    </div>` : `
+    <div class="item">
+      <div style="min-width:0">
+        <div class="name">${esc(e.name)} <span style="color:var(--green); font-weight:700">${yen(e.amount)}</span></div>
+        <div class="meta">${e.username ? esc(e.username) + ' ・ ' : ''}${esc(e.method || '')}${e.memo ? ' ・ ' + esc(e.memo) : ''}</div>
+      </div>
+      <div style="display:flex; gap:4px; flex-shrink:0">
+        <button type="button" class="sbtn main" onclick="approvePending('${e.id}')">承認</button>
+        <button type="button" class="sbtn" onclick="editPending('${e.id}')">修正</button>
+        <button type="button" class="sbtn" onclick="rejectPending('${e.id}')">却下</button>
+      </div>
+    </div>`).join('');
+}
+function editPending(id) { editing = id; renderPending(); }
+async function approvePending(id) {
+  const e = pending.find(x => x.id === id);
+  const { error } = await db.rpc('room_intake_approve', { rid: room.id, p_pass: room.pass, eid: id, precipient: $('qRecipient').value.trim() });
+  if (error) return alert('承認に失敗しました: ' + error.message);
+  if (e) {
+    const mine = load(MINE_KEY, []);
+    mine.unshift({ pid: e.project_id, name: e.name, user: e.username, amount: e.amount, method: e.method, at: new Date().toISOString(), qr: true });
+    save(MINE_KEY, mine.slice(0, 100));
+    toast(`${e.name}さん ${yen(e.amount)} を承認しました`);
+  }
+  editing = null;
+  await loadPending(); renderMine();
+}
+async function savePending(id) {
+  const name = $('eName').value.trim(), amt = parseInt($('eAmount').value, 10);
+  if (!name || !(amt > 0)) return alert('ニックネームと金額を入力してください');
+  let user = $('eUser').value.trim();
+  if (user && !user.startsWith('@')) user = '@' + user;
+  const { error } = await db.rpc('room_intake_update', {
+    rid: room.id, p_pass: room.pass, eid: id, pname: name, pusername: user, pamount: amt,
+    pmethod: $('eMethod').value, pmemo: $('eMemo').value.trim(),
+  });
+  if (error) return alert('保存に失敗しました: ' + error.message);
+  const e = pending.find(x => x.id === id);
+  if (e) Object.assign(e, { name, username: user, amount: amt });
+  await approvePending(id);
+}
+async function rejectPending(id) {
+  if (!confirm('この受付内容を却下（削除）しますか？')) return;
+  const { error } = await db.rpc('room_intake_reject', { rid: room.id, p_pass: room.pass, eid: id });
+  if (error) return alert('却下に失敗しました: ' + error.message);
+  await loadPending();
 }
 
 // ===== 金額ボタン =====
@@ -239,7 +394,7 @@ function renderMine() {
   $('myList').innerHTML = mine.length === 0 ? '<div class="empty">まだ登録していません</div>' : mine.map(m => {
     const t = new Date(m.at);
     const hm = `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-    return `<div class="item"><div><div class="name">${esc(m.name)}</div><div class="meta">${hm}${m.user ? ' ・ ' + esc(m.user) : ''} ・ ${esc(m.method)}</div></div><div class="amount">${yen(m.amount)}</div></div>`;
+    return `<div class="item"><div><div class="name">${esc(m.name)}</div><div class="meta">${hm}${m.user ? ' ・ ' + esc(m.user) : ''} ・ ${esc(m.method)}${m.qr ? ' ・ QR' : ''}</div></div><div class="amount">${yen(m.amount)}</div></div>`;
   }).join('');
 }
 
